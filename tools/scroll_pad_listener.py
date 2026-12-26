@@ -1,80 +1,82 @@
-# Scroll pad raw signal listener (CircuitPython, second Ground Studio Marble Pico)
+# Scroll pad frequency listener (CircuitPython, second Ground Studio Marble Pico)
 #
-# WHAT THIS DOES:
-# You don't know this touch pad's protocol yet (its chip is unidentified), so
-# this doesn't try to speak SPI/I2C/anything - it just watches the raw
-# voltage level on each of the 4 wired pins continuously, and prints a
-# timestamped line every time ANY of them changes. Slide your finger on the
-# pad while watching the output to see what the chip actually does on the
-# wire.
+# WHAT WE'VE LEARNED SO FAR:
+# GP0 and GP3 toggle together (same signal) at a steady ~50Hz even with no
+# touch at all, and it still responds through a 1.5mm plastic spacer - that
+# rules out a resistive (contact-pressure) strip. This fits a self-oscillating
+# capacitive sensor instead: touch/proximity changes capacitance, which shifts
+# the oscillator's FREQUENCY. The oscillator never turns off - position (or
+# touch presence) shows up as the signal speeding up or slowing down, not as
+# on/off.
 #
-# HOW TO READ THE OUTPUT:
-# - A pin toggling at a fast, perfectly regular rate even while idle -> likely
-#   a clock line (SCK) - the chip (or something) is clocking continuously.
-# - A pin that sits still at idle and only toggles irregularly in bursts when
-#   you touch the pad -> likely a data line (MOSI/MISO/SDA) or an interrupt /
-#   "data ready" line.
-# - A pin that's steady HIGH at idle and drops LOW only during a burst of
-#   activity on the other lines -> likely a chip-select (CS) or similar
-#   "transaction in progress" line.
-# - If NOTHING ever changes no matter what you do to the pad, that pin might
-#   be power/ground after all, or the pad needs to be actively queried first
-#   (some chips stay silent until a host sends a request) - worth rechecking
-#   with a multimeter.
+# WHAT THIS SCRIPT DOES:
+# Measures the live frequency of GP0's oscillation (averaged over a small
+# rolling window to smooth out jitter from the print statements themselves)
+# and prints it continuously, a few times a second - not on every single
+# edge. Watch the number while you slide your finger across the pad: if it
+# climbs or drops with finger position, that's your position signal.
+# GP1 and GP2 have been silent so far; this still flags immediately if either
+# of them ever moves, in case that shows up under a different test.
 #
 # HOW TO USE:
 # 1. Save this as code.py on the SECOND Pico's CIRCUITPY drive.
-# 2. Open its serial console (Mu, etc).
-# 3. Touch / slide on the pad and watch for patterns in the printed lines.
+# 2. Open its serial console.
+# 3. Watch the idle frequency for a couple seconds with your hand away.
+# 4. Then slowly slide a finger from one end of the pad to the other and
+#    watch whether/how the frequency number changes.
 
 import board
 import digitalio
 import time
 
-# ---- EDIT THIS LIST if you wired the pad to different GPIOs ----
-PIN_NAMES = ["GP0", "GP1", "GP2", "GP3"]
+# ---- EDIT THESE if you wired the pad to different GPIOs ----
+OSC_PIN_NAME = "GP0"        # the toggling signal (GP0/GP3 are the same net)
+WATCH_PIN_NAMES = ["GP1", "GP2"]   # pins that have been silent so far
 # ------------------------------------------------------------------
 
-pins = [getattr(board, name) for name in PIN_NAMES]
+EDGE_WINDOW = 10   # how many edges to average the frequency over
 
+osc_io = digitalio.DigitalInOut(getattr(board, OSC_PIN_NAME))
+osc_io.direction = digitalio.Direction.INPUT
+osc_io.pull = None
 
-def as_input(pin):
-    io = digitalio.DigitalInOut(pin)
+watch_ios = []
+for name in WATCH_PIN_NAMES:
+    io = digitalio.DigitalInOut(getattr(board, name))
     io.direction = digitalio.Direction.INPUT
-    io.pull = None  # don't assume idle level yet - watch it bare first
-    return io
+    io.pull = None
+    watch_ios.append(io)
 
+print("Scroll pad frequency listener starting...")
+print("Measuring oscillation on {}, watching {} for any change.".format(
+    OSC_PIN_NAME, WATCH_PIN_NAMES
+))
+print("Keep your hand away for a couple seconds first to see the idle rate.\n")
 
-ios = [as_input(p) for p in pins]
-
-
-def read_bits():
-    return tuple(io.value for io in ios)
-
-
-def format_bits(bits):
-    return "".join("1" if b else "0" for b in bits)
-
-
-print("Scroll pad raw listener starting...")
-print("Watching pins: {}".format(PIN_NAMES))
-print("Idle levels right now: {}".format(format_bits(read_bits())))
-print("Touch/slide the pad now - watching for any change.\n")
-
-last_bits = read_bits()
-start = time.monotonic()
-change_count = 0
+edge_times = []
+prev_osc = osc_io.value
+prev_watch = tuple(io.value for io in watch_ios)
+last_print = time.monotonic()
 
 while True:
-    bits = read_bits()
-    if bits != last_bits:
-        change_count += 1
-        elapsed_ms = (time.monotonic() - start) * 1000
-        print(
-            "t={:9.2f}ms  {}  (was {})  [{}]".format(
-                elapsed_ms, format_bits(bits), format_bits(last_bits), ", ".join(PIN_NAMES)
-            )
-        )
-        last_bits = bits
-        if change_count % 500 == 0:
-            print("... {} changes so far ...".format(change_count))
+    now = time.monotonic()
+    cur_osc = osc_io.value
+
+    if cur_osc and not prev_osc:
+        edge_times.append(now)
+        if len(edge_times) > EDGE_WINDOW + 1:
+            edge_times.pop(0)
+        if len(edge_times) >= 2 and (now - last_print) > 0.15:
+            periods = [edge_times[i + 1] - edge_times[i] for i in range(len(edge_times) - 1)]
+            avg_period = sum(periods) / len(periods)
+            freq = (1.0 / avg_period) if avg_period > 0 else 0
+            print("{} freq ~{:7.2f} Hz   (avg period {:6.2f} ms over {} edges)".format(
+                OSC_PIN_NAME, freq, avg_period * 1000, len(periods)
+            ))
+            last_print = now
+    prev_osc = cur_osc
+
+    cur_watch = tuple(io.value for io in watch_ios)
+    if cur_watch != prev_watch:
+        print("  *** {} changed: {} -> {} ***".format(WATCH_PIN_NAMES, prev_watch, cur_watch))
+        prev_watch = cur_watch
