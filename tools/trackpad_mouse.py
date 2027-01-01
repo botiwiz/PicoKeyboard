@@ -12,7 +12,8 @@
 # HOW TO USE:
 # 1. Make sure adafruit_hid is installed in lib on this board.
 # 2. Save this as code.py on the SECOND Pico's CIRCUITPY drive (uses
-#    GP4-7, same wiring as trackpad_listener.py).
+#    GP4-7, same wiring as trackpad_listener.py, plus GP8-10 for the
+#    LMB/RMB/MMB switches - each switch wired from its GPIO to GND).
 # 3. Plug it into a PC/phone/tablet and slide a finger across the pad -
 #    the cursor should move. Tune SENSITIVITY below if it feels too
 #    slow/fast.
@@ -32,6 +33,10 @@ READ_LENGTH = 44
 RDY_PIN_NAME = "GP6"
 NRST_PIN_NAME = "GP7"
 
+LMB_PIN_NAME = "GP8"
+RMB_PIN_NAME = "GP9"
+MMB_PIN_NAME = "GP10"
+
 SENSITIVITY = 1.0  # multiply raw relative deltas before sending to the host
 
 rdy = digitalio.DigitalInOut(getattr(board, RDY_PIN_NAME))
@@ -40,6 +45,21 @@ rdy.direction = digitalio.Direction.INPUT
 nrst = digitalio.DigitalInOut(getattr(board, NRST_PIN_NAME))
 nrst.direction = digitalio.Direction.OUTPUT
 nrst.value = True
+
+
+def as_button(pin_name):
+    io = digitalio.DigitalInOut(getattr(board, pin_name))
+    io.direction = digitalio.Direction.INPUT
+    io.pull = digitalio.Pull.UP
+    return io
+
+
+BUTTONS = (
+    (as_button(LMB_PIN_NAME), Mouse.LEFT_BUTTON),
+    (as_button(RMB_PIN_NAME), Mouse.RIGHT_BUTTON),
+    (as_button(MMB_PIN_NAME), Mouse.MIDDLE_BUTTON),
+)
+button_pressed = [False, False, False]
 
 i2c = busio.I2C(scl=board.GP5, sda=board.GP4, frequency=400000)
 mouse = Mouse(usb_hid.devices)
@@ -61,6 +81,15 @@ def clamp_i8(v):
 buf = bytearray(READ_LENGTH)
 
 while True:
+    for i, (pin, button_code) in enumerate(BUTTONS):
+        pressed = not pin.value  # active low - switch pulls the pin to GND
+        if pressed != button_pressed[i]:
+            button_pressed[i] = pressed
+            if pressed:
+                mouse.press(button_code)
+            else:
+                mouse.release(button_code)
+
     if rdy.value:
         try:
             while not i2c.try_lock():
